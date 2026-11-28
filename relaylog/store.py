@@ -34,6 +34,12 @@ CREATE TABLE IF NOT EXISTS setup_notes (
     saved_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS project_setup_history ON setup_notes(project, id);
+CREATE TABLE IF NOT EXISTS project_checkouts (
+    project TEXT NOT NULL,
+    checkout TEXT NOT NULL,
+    seen_at TEXT NOT NULL,
+    PRIMARY KEY (project, checkout)
+);
 """
 
 
@@ -111,3 +117,33 @@ def recent_setup(
         AND id <= ? ORDER BY id DESC LIMIT ?""",
         (project, before - 1 if before is not None else 2**63 - 1, limit),
     ).fetchall()
+
+
+def remember_checkout(connection: sqlite3.Connection, project: str, checkout: Path, seen_at: str) -> None:
+    connection.execute(
+        """INSERT INTO project_checkouts (project, checkout, seen_at) VALUES (?, ?, ?)
+        ON CONFLICT (project, checkout) DO UPDATE SET seen_at = excluded.seen_at""",
+        (project, str(checkout), seen_at),
+    )
+
+
+def known_checkouts(connection: sqlite3.Connection, project: str, limit: int = 8) -> list[Path]:
+    # Databases created by v0.1 have checkpoint paths but no enrollment table.
+    has_registry = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_checkouts'"
+    ).fetchone()
+    if has_registry:
+        rows = connection.execute(
+            """SELECT checkout FROM (
+                SELECT checkout, seen_at FROM project_checkouts WHERE project = ?
+                UNION ALL SELECT checkout, saved_at FROM checkpoints WHERE project = ?
+            ) GROUP BY checkout ORDER BY MAX(seen_at) DESC, checkout LIMIT ?""",
+            (project, project, limit),
+        )
+    else:
+        rows = connection.execute(
+            """SELECT checkout FROM checkpoints WHERE project = ?
+            GROUP BY checkout ORDER BY MAX(id) DESC LIMIT ?""",
+            (project, limit),
+        )
+    return [Path(row["checkout"]) for row in rows]

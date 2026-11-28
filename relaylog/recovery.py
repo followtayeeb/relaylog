@@ -5,12 +5,19 @@ import json
 import os
 import re
 import sqlite3
+from dataclasses import dataclass
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 TAIL_BYTES = 512 * 1024
 SESSION_LIMIT = 40
+
+
+@dataclass(frozen=True)
+class HistoryLeads:
+    text: str
+    count: int
 
 
 def _db(path):
@@ -38,12 +45,15 @@ def _scoped(cwd, root):
 def _tail(path):
     if not path or not path.is_file():
         return []
-    with path.open("rb") as stream:
-        offset = max(0, stream.seek(0, 2) - TAIL_BYTES)
-        stream.seek(offset)
-        if offset:
-            stream.readline(TAIL_BYTES)
-        raw = stream.read(TAIL_BYTES)
+    try:
+        with path.open("rb") as stream:
+            offset = max(0, stream.seek(0, 2) - TAIL_BYTES)
+            stream.seek(offset)
+            if offset:
+                stream.readline(TAIL_BYTES)
+            raw = stream.read(TAIL_BYTES)
+    except OSError:
+        return []
     rows = []
     for line in raw.splitlines():
         try:
@@ -81,7 +91,7 @@ def _visible_turns(provider, rows):
             msg = row.get("message") or {}
             if isinstance(msg, dict):
                 content = _text(msg.get("content"))
-        elif provider == "Antigravity" and row.get("status") == "DONE":
+        elif provider in {"Antigravity", "Antigravity CLI"} and row.get("status") == "DONE":
             if row.get("type") == "USER_INPUT" and row.get("source") == "USER_EXPLICIT":
                 role = "user"
             elif row.get("type") == "PLANNER_RESPONSE" and row.get("source") == "MODEL" and not row.get("tool_calls"):
@@ -171,43 +181,64 @@ def _antigravity(root, base):
 
 
 def _excerpt(value, length):
+    value = re.sub(r"(?i)(?:https?|ssh)://[^/\s@]+@", "[credential omitted]@", value)
+    value = re.sub(r"(?i)(?:bearer\s+|ghp_|github_pat_|sk-ant-|sk-proj-)[A-Za-z0-9_.-]{12,}",
+                   "[credential omitted]", value)
+    value = re.sub(r"(?i)([?&](?:token|key|signature|secret|code)=)[^\s&#]+",
+                   r"\1[credential omitted]", value)
     text = " ".join(value.split())
     return text[:length - 1] + "…" if len(text) > length else text
 
 
-def recover(workspace_path, query="", *, home=None):
+def find_history(workspace_path, query="", *, related=(), home=None, require_answer=False):
     """Return up to two recent matching leads per provider, without saving transcripts."""
     root = Path(workspace_path).resolve()
+    checkouts = (root, *related)
     home = Path.home() if home is None else Path(home)
     words = (query or "").casefold().split()
     providers = [
         ("Codex", _codex, Path(os.getenv("CODEX_HOME", home / ".codex"))),
         ("Claude Code", _claude, Path(os.getenv("CLAUDE_CONFIG_DIR", home / ".claude"))),
         ("Antigravity", _antigravity, home / ".gemini" / "antigravity"),
+        ("Antigravity CLI", _antigravity, home / ".gemini" / "antigravity-cli"),
     ]
     result = ["Local history leads. Verify recorded statements against the checkout."]
     hits = 0
     for name, reader, base in providers:
-        found = 0
-        try:
-            for title, sid, rows in reader(root, base):
-                turns = list(_visible_turns(name, rows))
-                for question, answer in reversed(turns or [("", "")]):
-                    haystack = f"{title} {question} {answer}".casefold()
-                    if not haystack.strip() or not all(w in haystack for w in words):
+        seen = set()
+        for checkout in checkouts:
+            try:
+                for title, sid, rows in reader(checkout, base):
+                    if sid in seen:
                         continue
-                    result.append(f"{name} | {_excerpt(title or question or answer, 80)} | {_excerpt(sid, 100)}")
-                    if question:
-                        result.append(f"  Request: {_excerpt(question, 140)}")
-                    if answer:
-                        result.append(f"  Response: {_excerpt(answer, 280)}")
-                    found += 1
-                    hits += 1
-                    break
-                if found == 2:
-                    break
-        except (sqlite3.Error, ValueError, KeyError, IndexError, OSError, RuntimeError):
-            result.append(f"{name}: local history unavailable or unsupported.")
+                    turns = reversed(list(_visible_turns(name, rows)) or [("", "")])
+                    for question, answer in turns:
+                        haystack = f"{title} {question} {answer}".casefold()
+                        if require_answer and not answer:
+                            continue
+                        if not haystack.strip() or not all(word in haystack for word in words):
+                            continue
+                        result.append(f"{name} | {_excerpt(title or question or answer, 80)} | {_excerpt(sid, 100)}")
+                        if checkout != root:
+                            result.append(f"  Different checkout: {_excerpt(str(checkout), 200)}")
+                        if question:
+                            result.append(f"  Request: {_excerpt(question, 140)}")
+                        if answer:
+                            result.append(f"  Response: {_excerpt(answer, 280)}")
+                        seen.add(sid)
+                        hits += 1
+                        break
+                    if len(seen) == 2:
+                        break
+            except (sqlite3.Error, ValueError, KeyError, IndexError, OSError, RuntimeError):
+                result.append(f"{name}: local history unavailable or unsupported.")
+                break
+            if len(seen) == 2:
+                break
     if not hits:
         result.append("No match in the supported recent history for this checkout.")
-    return "\n".join(result)
+    return HistoryLeads("\n".join(result), hits)
+
+
+def recover(workspace_path, query="", *, related=(), home=None):
+    return find_history(workspace_path, query, related=related, home=home).text

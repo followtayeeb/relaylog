@@ -1,4 +1,5 @@
 import os
+import json
 import shutil
 import sqlite3
 import subprocess
@@ -31,7 +32,11 @@ class RelayLogFixture(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         self.data = self.root / "private data"
         self.db = self.data / "relaylog.sqlite3"
-        self.env = {**os.environ, "RELAYLOG_HOME": str(self.data), "PYTHONIOENCODING": "utf-8"}
+        self.env = {
+            **os.environ, "RELAYLOG_HOME": str(self.data), "PYTHONIOENCODING": "utf-8",
+            "CODEX_HOME": str(self.root / "codex-fixtures"),
+            "CLAUDE_CONFIG_DIR": str(self.root / "claude-fixtures"),
+        }
 
     def cli(self, workspace, *args, code=0, before=True):
         options = ["--workspace", str(workspace)]
@@ -180,6 +185,39 @@ class GitCheckoutTests(RelayLogFixture):
         self.assertIn("Changed the typography", result)
         self.assertIn(str(worktree), result)
         self.assertIn("different checkout or worktree", result)
+
+    def test_resume_falls_back_to_answered_history_in_an_enrolled_checkout(self):
+        first = self.make_repo("source")
+        second = self.make_repo("destination")
+        git(first, "remote", "add", "origin", "https://example.invalid/org/site.git")
+        git(second, "remote", "add", "origin", "git@example.invalid:org/site.git")
+        self.cli(first, "init")
+        base = Path(self.env["CODEX_HOME"])
+        base.mkdir()
+        with closing(sqlite3.connect(base / "state_5.sqlite")) as db, db:
+            db.execute("CREATE TABLE threads(id,cwd,rollout_path,title,updated_at,source)")
+            for session, checkout, answer in (
+                ("finished", first, "The pending canary is harvest-719. ghp_test-only-synthetic-secret"),
+                ("current", second, None),
+            ):
+                transcript = base / f"{session}.jsonl"
+                messages = [{"role": "user", "content": "Continue the checkout canary"}]
+                if answer:
+                    messages.append({"role": "assistant", "phase": "final", "content": answer})
+                transcript.write_text("\n".join(
+                    json.dumps({"type": "response_item", "payload": {"type": "message", **message}})
+                    for message in messages
+                ), encoding="utf-8")
+                db.execute("INSERT INTO threads VALUES(?,?,?,?,1,'cli')",
+                           (session, str(checkout), str(transcript), "Checkout canary"))
+        response = self.cli(second, "resume", "checkout canary")
+        self.assertIn("harvest-719", response)
+        self.assertIn(f"Different checkout: {first}", response)
+        self.assertNotIn("synthetic-secret", response)
+        self.assertNotIn("| current", response)
+        self.assertNotIn("harvest-719", self.cli(second, "resume", "checkout canary", "--saved-only", code=1))
+        git(first, "remote", "set-url", "origin", "https://example.invalid/org/unrelated.git")
+        self.assertNotIn("harvest-719", self.cli(second, "resume", "checkout canary", code=1))
 
     def test_inherited_hook_environment_cannot_redirect_workspace(self):
         primary = self.make_repo("primary")

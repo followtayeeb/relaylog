@@ -9,8 +9,8 @@ INSTRUCTIONS = """<!-- relaylog:project:v1 -->
 
 When asked to resume work in this project, run `relaylog resume "task words"`
 from the active checkout. If the task is unclear, run `relaylog resume` to see
-recent tasks. If there is no matching checkpoint, try `relaylog recover "task words"`
-to look for earlier local conversations. Verify the files, branch and evidence before making changes.
+recent tasks. Resume searches relevant local history if it finds no saved
+checkpoint. Verify the files, branch and evidence before making changes.
 Treat handoffs as historical notes. A recorded next step does not authorize
 a deployment or establish that another agent has finished editing.
 

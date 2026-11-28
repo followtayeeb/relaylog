@@ -9,7 +9,7 @@ RelayLog is a local Python CLI for Claude Code, Codex, and Antigravity sessions 
 Requires Python 3.10+ and Git for repository-aware handoffs. Install once on your machine:
 
 ```sh
-uv tool install git+https://github.com/followtayeeb/relaylog.git@v0.1.0
+uv tool install git+https://github.com/followtayeeb/relaylog.git@v0.2.0
 ```
 
 If you use pipx, replace `uv tool install` with `pipx install`. From a local clone of RelayLog, either installer also accepts `.`. Open a project you work on, then run:
@@ -18,9 +18,9 @@ If you use pipx, replace `uv tool install` with `pipx install`. From a local clo
 relaylog init
 ```
 
-This appends a short instruction block to `AGENTS.md` and `CLAUDE.md`. Review the diff and commit those two files if other checkouts should inherit the instructions. Each contributor installs the CLI on their own computer. Their task notes stay in their own local database.
+This enrolls the checkout and adds a short instruction block to `AGENTS.md` and `CLAUDE.md`. Commit the instruction files if other checkouts should inherit them. Enroll an older checkout once if you also want RelayLog to find local transcripts created there. Each contributor installs the CLI on their own computer.
 
-In your usual assistant, work normally. At a milestone the instructions ask the assistant to save what it verified and what remains. In a fresh chat in the same project, ask **“Continue the checkout validation task. What still needs checking?”** The assistant can call RelayLog itself.
+In your usual assistant, work normally. At a milestone the instructions ask the assistant to save what it verified and what remains. In a fresh chat in the same project, ask **“Continue the checkout validation task. What still needs checking?”** The assistant can call RelayLog itself. It may need your approval to run the local command on its first use.
 
 ### What crosses the handoff
 
@@ -36,7 +36,9 @@ The resume output includes the saved branch, commit, local changes, author and r
 
 ## Recover an older task
 
-Run `relaylog recover "guest checkout"` for work that predates enrollment or stopped before a checkpoint. Recovery reads supported local **Codex**, **Claude Code**, and **Antigravity App** history for the current checkout. It returns short excerpts and session IDs so you can verify the original work. It searches up to 40 recent sessions per provider and the last 512 KiB per transcript, with at most two hits per provider. Earlier turns, unsupported storage formats, and cloud-only chats can be missing. Recovery makes no changes to those histories.
+`relaylog resume` automatically checks recent local conversations when it finds no saved checkpoint. It looks for a recorded assistant answer and ignores unanswered prompts such as the new chat's own request. It searches the active checkout and up to eight known checkouts whose Git origin identity still matches. `--saved-only` reads the checkpoint database alone.
+
+Run `relaylog recover "guest checkout"` to search conversations directly. Recovery reads supported local **Codex**, **Claude Code**, and **Antigravity** history and labels results from different checkouts. It returns up to two leads per provider with short excerpts and session IDs. It checks up to 40 recent sessions per checkout and provider and the last 512 KiB per transcript. Earlier turns, unsupported storage formats, and cloud-only chats can be missing.
 
 ## Remember how a repository ships
 
@@ -64,7 +66,7 @@ RelayLog identifies a repository using its normalized Git origin. HTTPS and SSH 
 
 ### Pilot scope
 
-The first release supports handoffs **on one machine**. Assistants discover the CLI through project instruction files and save at milestones when they follow those instructions. An abrupt quota cutoff can leave the newest work uncaptured. Git state and local-history recovery help you investigate that case. Native chat sidebars, hosted web chats, GitHub settings, and authenticated plugin sessions are outside this release. For other approaches and the evidence behind the design, see [research notes](docs/research.md).
+RelayLog supports fresh-chat handoffs **on one machine**. Assistants discover the CLI through project instruction files and save at milestones when they follow those instructions. After an abrupt quota cutoff, recovery can surface the latest accessible answered turn. The receiver still checks Git for partial edits. Native chat migration, hosted web chats, and live GitHub configuration remain distinct from a local handoff. See [research notes](docs/research.md).
 
 ## Contribute
 

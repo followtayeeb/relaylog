@@ -80,7 +80,7 @@ def _normalized_origin(origin: str) -> str | None:
     return f"{host.lower()}/{path}"
 
 
-def discover(path: Path, project: str | None = None) -> Workspace:
+def discover(path: Path, project: str | None = None, *, read_status: bool = True) -> Workspace:
     root = path.expanduser().resolve()
     if not root.is_dir():
         raise ValueError(f"Workspace is not a directory: {root}")
@@ -92,12 +92,14 @@ def discover(path: Path, project: str | None = None) -> Workspace:
         root = Path(git_root).resolve()
         remote = _git(root, "config", "--local", "--get", "remote.origin.url")
         origin = _normalized_origin(remote) if remote else None
-        common_dir = _git(root, "rev-parse", "--git-common-dir")
-        fallback = (root / common_dir).resolve() if common_dir else root
-        branch = _git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
-        head = _git(root, "rev-parse", "--verify", "HEAD")
-        status = _git(root, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
-        dirty = bool(status) if status is not None else None
+        if not origin and project is None:
+            common_dir = _git(root, "rev-parse", "--git-common-dir")
+            fallback = (root / common_dir).resolve() if common_dir else root
+        if read_status:
+            branch = _git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
+            head = _git(root, "rev-parse", "--verify", "HEAD")
+            status = _git(root, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+            dirty = bool(status) if status is not None else None
 
     if project is not None:
         kind, identity = "explicit project", project

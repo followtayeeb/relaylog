@@ -42,6 +42,7 @@ def _parser() -> argparse.ArgumentParser:
     resume.add_argument("query", nargs="?", help="task name, partial name, or evidence keywords")
     resume.add_argument("--history", action="store_true", help="show the three most recent checkpoints for the selected task")
     resume.add_argument("--before", type=int, help="show an earlier history page using the last displayed checkpoint ID")
+    resume.add_argument("--saved-only", action="store_true", help="skip searching local assistant logs")
     recover.add_argument("query", nargs="?", help="keyword to match against local assistant context")
     return parser
 
@@ -79,6 +80,7 @@ def _save(args: argparse.Namespace, workspace: Workspace, path: Path) -> None:
     next_step = _validate(args.next, "Next", 500)
     source = _validate(args.source, "Source", 80, single_line=True) if args.source is not None else None
     with store.database(path, write=True) as connection:
+        store.remember_checkout(connection, workspace.key, workspace.root, saved_at)
         connection.execute(
             """INSERT INTO checkpoints
             (project, task_key, task, done, next_step, source, refs, checkout, branch, head, dirty, saved_at)
@@ -172,7 +174,7 @@ def _resume(args: argparse.Namespace, workspace: Workspace, path: Path) -> int:
     print(workflow_inventory(workspace.root))
     if not path.is_file():
         print("\nNo checkpoints or setup notes saved for this project.")
-        return 1 if query else 0
+        return _resume_from_history(args, workspace, path, query)
 
     selected = None
     with store.database(path, write=False) as connection:
@@ -223,7 +225,37 @@ def _resume(args: argparse.Namespace, workspace: Workspace, path: Path) -> int:
                 print("  More tasks exist. Supply a task query.")
         if notes:
             _show_setup(notes)
-    return 1 if query and selected is None else 0
+    return _resume_from_history(args, workspace, path, query) if selected is None else 0
+
+
+def _related_checkouts(workspace: Workspace, path: Path) -> list[Path]:
+    if workspace.identity_kind != "Git origin" or not path.is_file():
+        return []
+    with store.database(path, write=False) as connection:
+        candidates = store.known_checkouts(connection, workspace.key)
+    matches = []
+    for candidate in candidates:
+        if candidate == workspace.root or not candidate.is_dir():
+            continue
+        try:
+            checked = discover(candidate, read_status=False)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if checked.key == workspace.key and checked.root == candidate:
+            matches.append(candidate)
+    return matches
+
+
+def _resume_from_history(args: argparse.Namespace, workspace: Workspace, path: Path, query: str) -> int:
+    if not args.saved_only and not args.history and args.before is None:
+        from .recovery import find_history
+
+        related = _related_checkouts(workspace, path)
+        leads = find_history(workspace.root, query, related=related, require_answer=True)
+        print(f"\n{leads.text}")
+        if leads.count:
+            return 0
+    return 1 if query else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -238,17 +270,19 @@ def main(argv: list[str] | None = None) -> int:
             from .recovery import recover
 
             query = _validate(args.query, "Recovery query", 100, single_line=True) if args.query is not None else ""
-            print(recover(workspace.root, query))
+            print(recover(workspace.root, query, related=_related_checkouts(workspace, path)))
             return 0
         if args.command == "resume":
             return _resume(args, workspace, path)
         if args.command == "init":
             from .integration import install_instructions
 
-            with store.database(path, write=True):
-                pass
+            instructions = install_instructions(workspace.root)
+            with store.database(path, write=True) as connection:
+                store.remember_checkout(connection, workspace.key, workspace.root, _timestamp())
             print(f"RelayLog storage: {path}")
-            print(install_instructions(workspace.root))
+            print(instructions)
+            print('In a fresh project chat, ask: "Continue the task about <topic>."')
         elif args.command == "inspect":
             from .integration import workflow_inventory
 
