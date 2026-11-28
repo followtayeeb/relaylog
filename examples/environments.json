@@ -1,0 +1,12 @@
+{
+  "UAT": {
+    "branch": "staging",
+    "workflow": ".github/workflows/deploy-preview.yml",
+    "runbook": "docs/release.md"
+  },
+  "production": {
+    "branch": "main",
+    "workflow": ".github/workflows/promote.yml",
+    "runbook": "docs/release.md"
+  }
+}
